@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# PyInstaller build artifacts
+build/
+dist/
+*.spec
+
+# Distribution archives
+*.zip
+
+# App data / scratch
+*.broken
+
+# Claude Code local (machine-specific) settings
+.claude/settings.local.json

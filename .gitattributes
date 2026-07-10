@@ -1,0 +1,7 @@
+# Windows batch files must keep CRLF endings or cmd.exe mis-parses if() blocks.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Treat binary assets as binary (no EOL normalization).
+*.ico binary
+*.png binary
