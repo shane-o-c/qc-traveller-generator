@@ -55,22 +55,29 @@ echo Using Python:
 "%PYEXE%" --version
 echo.
 
-REM --- Get the app from GitHub: pull if already a clone, else fresh clone ---
+REM --- Get the app from GitHub. If already a git checkout, just pull. Else
+REM     convert the folder into one in place (init + fetch + reset) rather
+REM     than rmdir+clone, which races with Windows releasing the folder. ---
+echo A GitHub sign-in window may appear the first time - approve it.
 if exist "%APPDIR%\.git" (
   echo Updating the app from GitHub...
   "%GITEXE%" -C "%APPDIR%" pull --ff-only
 ) else (
-  if exist "%APPDIR%" (
-    echo Replacing the old non-GitHub install...
-    rmdir /s /q "%APPDIR%"
-  )
-  echo Downloading the app from GitHub...
-  echo     %REPO%
-  echo A GitHub sign-in window may appear the first time - approve it.
-  "%GITEXE%" clone "%REPO%" "%APPDIR%"
+  echo Linking this install to GitHub and fetching the latest version...
+  if not exist "%APPDIR%" mkdir "%APPDIR%"
+  "%GITEXE%" -C "%APPDIR%" init -b main
+  "%GITEXE%" -C "%APPDIR%" remote remove origin 2>nul
+  "%GITEXE%" -C "%APPDIR%" remote add origin "%REPO%"
+  "%GITEXE%" -C "%APPDIR%" fetch origin
+  "%GITEXE%" -C "%APPDIR%" clean -fd
+  "%GITEXE%" -C "%APPDIR%" reset --hard origin/main
+  "%GITEXE%" -C "%APPDIR%" branch --set-upstream-to=origin/main main
 )
-if not exist "%APPDIR%\qc_traveller_app.py" (
-  echo ERROR: could not fetch the app from GitHub. Check your internet
+
+REM Verify we really have the code (a stale leftover file must not look like success)
+"%GITEXE%" -C "%APPDIR%" rev-parse HEAD >nul 2>&1
+if errorlevel 1 (
+  echo ERROR: could not download the app from GitHub. Check your internet
   echo connection and that your GitHub account has access to the repo,
   echo then run this installer again.
   goto :fail
