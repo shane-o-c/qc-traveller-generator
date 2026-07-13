@@ -2,6 +2,10 @@
 setlocal EnableExtensions
 title QC Traveller Generator - Installer
 
+REM ----- Where the app is installed, and where it comes from -----
+set "REPO=https://github.com/shane-o-c/qc-traveller-generator.git"
+set "APPDIR=%LOCALAPPDATA%\QCTravellerGenerator"
+
 REM ----- Python it will fetch if none is found (per-user, no admin) -----
 set "PYVER=3.14.6"
 set "PYARCH=amd64"
@@ -12,17 +16,26 @@ REM together if you bump PYVER.
 set "PYDIR=%LOCALAPPDATA%\Programs\Python\Python314"
 
 echo ==================================================
-echo    QC Traveller Generator - Installer
+echo    QC Traveller Generator - Installer / Updater
 echo ==================================================
 echo.
+echo This installs or updates the app straight from GitHub.
+echo.
 
-REM --- Files to install live next to this script ---
-set "SRC=%~dp0"
-if not exist "%SRC%qc_traveller_app.py" (
-  echo ERROR: qc_traveller_app.py was not found next to this installer.
-  echo Keep install.bat in the same folder as the app files and try again.
-  goto :fail
+REM --- Find Git (needed to download and update the app) ---
+call :find_git
+if not defined GITEXE (
+  echo Git was not found on this PC. It's needed to install and update the app.
+  echo.
+  choice /C YN /M "Install Git now with winget"
+  if errorlevel 2 goto :nogit
+  winget install --id Git.Git -e --accept-source-agreements --accept-package-agreements
+  call :find_git
+  if not defined GITEXE goto :nogit
 )
+echo Using Git:
+"%GITEXE%" --version
+echo.
 
 REM --- Find a usable Python (>=3.9). Sets PYEXE to a full path if found. ---
 call :find_python
@@ -30,60 +43,48 @@ if not defined PYEXE (
   echo Python 3.9 or newer was not found on this PC.
   echo.
   choice /C YN /M "Download and install Python now (per-user, no admin needed)"
-  if errorlevel 2 (
-    echo.
-    echo No problem. Install Python 3.9+ yourself from
-    echo     https://www.python.org/downloads/
-    echo Remember to tick "Add python.exe to PATH", then re-run this installer.
-    goto :fail
-  )
+  if errorlevel 2 goto :nopython
   call :install_python
   call :find_python
   if not defined PYEXE (
     echo ERROR: Python still isn't available after the install attempt.
-    echo Please install it manually from https://www.python.org/downloads/
-    echo and re-run this installer.
     goto :fail
   )
 )
-
 echo Using Python:
 "%PYEXE%" --version
 echo.
 
-REM --- Install required packages ---
-echo Installing PDF engine (reportlab)...
-"%PYEXE%" -m pip install --user --upgrade reportlab
-if errorlevel 1 (
-  echo ERROR: Could not install reportlab. Check your internet connection
-  echo and try again.
+REM --- Get the app from GitHub: pull if already a clone, else fresh clone ---
+if exist "%APPDIR%\.git" (
+  echo Updating the app from GitHub...
+  "%GITEXE%" -C "%APPDIR%" pull --ff-only
+) else (
+  if exist "%APPDIR%" (
+    echo Replacing the old non-GitHub install...
+    rmdir /s /q "%APPDIR%"
+  )
+  echo Downloading the app from GitHub...
+  echo     %REPO%
+  echo A GitHub sign-in window may appear the first time - approve it.
+  "%GITEXE%" clone "%REPO%" "%APPDIR%"
+)
+if not exist "%APPDIR%\qc_traveller_app.py" (
+  echo ERROR: could not fetch the app from GitHub. Check your internet
+  echo connection and that your GitHub account has access to the repo,
+  echo then run this installer again.
   goto :fail
-)
-echo Installing drag-and-drop support (tkinterdnd2)...
-"%PYEXE%" -m pip install --user --upgrade tkinterdnd2
-if errorlevel 1 (
-  echo NOTE: Could not install tkinterdnd2; the app will still run but you'll
-  echo       need to use the Browse button instead of drag-and-drop. Continuing...
-)
-echo Installing the modern theme (sv-ttk)...
-"%PYEXE%" -m pip install --user --upgrade sv-ttk
-if errorlevel 1 (
-  echo NOTE: Could not install sv-ttk; the app will still run with the
-  echo       standard Windows look. Continuing...
 )
 echo.
 
-REM --- Copy the app to a stable per-user location ---
-set "APPDIR=%LOCALAPPDATA%\QCTravellerGenerator"
-echo Installing the app to:
-echo     %APPDIR%
-if not exist "%APPDIR%" mkdir "%APPDIR%"
-copy /y "%SRC%qc_traveller_app.py" "%APPDIR%\" >nul
-copy /y "%SRC%qc_traveller.py" "%APPDIR%\" >nul
-if exist "%SRC%duggan_logo.png" copy /y "%SRC%duggan_logo.png" "%APPDIR%\" >nul
-if exist "%SRC%app_icon.ico" copy /y "%SRC%app_icon.ico" "%APPDIR%\" >nul
-if exist "%SRC%app_icon.png" copy /y "%SRC%app_icon.png" "%APPDIR%\" >nul
-if exist "%SRC%README.md" copy /y "%SRC%README.md" "%APPDIR%\" >nul
+REM --- Install required Python packages ---
+echo Installing required packages (reportlab, tkinterdnd2, sv-ttk)...
+"%PYEXE%" -m pip install --user --upgrade reportlab tkinterdnd2 sv-ttk
+if errorlevel 1 (
+  echo ERROR: Could not install the Python packages. Check your internet
+  echo connection and try again.
+  goto :fail
+)
 echo.
 
 REM --- pythonw.exe (sibling of python.exe) opens the app with no console ---
@@ -101,8 +102,9 @@ echo.
 
 echo ==================================================
 echo    Done!
-echo    A "QC Traveller Generator" shortcut is now on
-echo    your Desktop and in the Start Menu.
+echo    A "QC Traveller Generator" shortcut is on your
+echo    Desktop and in the Start Menu. Use the Update
+echo    button in the app to get future updates.
 echo ==================================================
 echo.
 
@@ -113,6 +115,11 @@ goto :end
 
 
 REM ============================ subroutines ============================
+
+:find_git
+set "GITEXE="
+for /f "delims=" %%i in ('where git 2^>nul') do if not defined GITEXE set "GITEXE=%%i"
+goto :eof
 
 :find_python
 REM Resolve a Python >=3.9 into PYEXE (full path to python.exe), else clear it.
@@ -144,10 +151,21 @@ start /wait "" "%PYINST%" /quiet InstallAllUsers=0 PrependPath=1 Include_pip=1 I
 del "%PYINST%" >nul 2>&1
 goto :eof
 
+:nogit
+echo.
+echo Git is required. Install it from https://git-scm.com/download/win
+echo then run this installer again.
+goto :fail
+
+:nopython
+echo.
+echo Install Python 3.9+ from https://www.python.org/downloads/
+echo Remember to tick "Add python.exe to PATH", then run this installer again.
+goto :fail
+
 :fail
 echo.
 echo Installation did not complete. See the message above.
-set "FAILED=1"
 
 :end
 echo.

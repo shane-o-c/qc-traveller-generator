@@ -19,6 +19,7 @@ import json
 import os
 import sys
 import re
+import subprocess
 from dataclasses import dataclass, asdict
 from pathlib import Path
 
@@ -124,6 +125,40 @@ def safe_filename(name: str) -> str:
     return re.sub(r'[<>:"/\\|?*]', "_", name).strip()
 
 
+# ---------- Version / self-update (via git) ----------------------------------
+
+# The app is deployed as a git checkout (see install.bat), so the running
+# version is just the checked-out commit, and updating is `git pull`.
+APP_DIR = Path(__file__).resolve().parent
+
+
+def _run_git(args, timeout=120):
+    """Run git in the app's own folder, without flashing a console window."""
+    kw = {}
+    if sys.platform == "win32":
+        kw["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
+    return subprocess.run(["git", "-C", str(APP_DIR)] + args,
+                          capture_output=True, text=True, timeout=timeout, **kw)
+
+
+def app_version() -> str:
+    """Human-readable version: commit date + short SHA of this checkout.
+
+    Returns a clear 'not a git install' marker if the app was copied rather
+    than cloned — which is itself a useful signal that a machine is on a
+    stale, un-updatable build.
+    """
+    try:
+        sha = _run_git(["rev-parse", "--short", "HEAD"])
+        if sha.returncode != 0:
+            return "unknown (not a GitHub install)"
+        date = _run_git(["log", "-1", "--format=%cs"])
+        d = date.stdout.strip() if date.returncode == 0 else ""
+        return f"{d} ({sha.stdout.strip()})" if d else sha.stdout.strip()
+    except Exception:
+        return "unknown"
+
+
 # ---------- Main app ---------------------------------------------------------
 
 BaseTk = TkinterDnD.Tk if _DND else tk.Tk
@@ -189,6 +224,8 @@ class TravellerApp(BaseTk):
                   font=("Segoe UI", 10), foreground="#666").pack(side="left")
         ttk.Button(header, text="⚙ Settings",
                    command=self.on_settings).pack(side="right")
+        ttk.Button(header, text="⭮ Update",
+                   command=self.on_update).pack(side="right", padx=(0, 6))
 
         ttk.Label(self, text="QC Traveller Generator",
                   font=("Segoe UI", 16, "bold")).pack(padx=12, pady=(2, 0))
@@ -243,7 +280,11 @@ class TravellerApp(BaseTk):
 
         self.summary_var = tk.StringVar(value="")
         ttk.Label(self, textvariable=self.summary_var,
-                  font=("Segoe UI", 9), foreground="#666").pack(padx=12, pady=(0, 8))
+                  font=("Segoe UI", 9), foreground="#666").pack(padx=12, pady=(0, 2))
+
+        self.version_var = tk.StringVar(value=f"Version {app_version()}")
+        ttk.Label(self, textvariable=self.version_var,
+                  font=("Segoe UI", 8), foreground="#999").pack(pady=(0, 6))
 
         self._draw_drop_zone()
 
@@ -395,6 +436,40 @@ class TravellerApp(BaseTk):
         else:
             messagebox.showinfo("Open output folder",
                                 "No output folder yet — generate a traveller first.")
+
+    def on_update(self):
+        """Pull the latest version from GitHub into this checkout."""
+        try:
+            head = _run_git(["rev-parse", "--short", "HEAD"])
+            if head.returncode != 0:
+                messagebox.showinfo(
+                    "Update",
+                    "This copy isn't linked to GitHub, so it can't update itself.\n\n"
+                    "Re-run install.bat once to switch to the GitHub-linked "
+                    "version; after that the Update button will work here.")
+                return
+            r = _run_git(["pull", "--ff-only"])
+            out = (r.stdout + "\n" + r.stderr).strip()
+            if r.returncode != 0:
+                messagebox.showerror(
+                    "Update failed",
+                    "Couldn't update from GitHub:\n\n" + (out or "git pull failed") +
+                    "\n\n(You may need to sign in to GitHub, or re-run install.bat.)")
+                return
+            if "up to date" in out.lower():
+                messagebox.showinfo("Update", "You're already on the latest version.")
+            else:
+                messagebox.showinfo(
+                    "Updated",
+                    "Updated to the latest version:\n\n" + out +
+                    "\n\nClose and reopen the app to use it.")
+            self.version_var.set(f"Version {app_version()}")
+        except FileNotFoundError:
+            messagebox.showerror(
+                "Update", "Git isn't installed on this PC, so I can't update "
+                          "from GitHub. Re-run install.bat to set it up.")
+        except Exception as e:
+            messagebox.showerror("Update", f"Couldn't update: {e}")
 
     def on_settings(self):
         dlg = SettingsDialog(self)
