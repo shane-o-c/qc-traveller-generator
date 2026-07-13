@@ -33,9 +33,12 @@ LOGO_PATH = os.path.join(SCRIPT_DIR, "duggan_logo.png")
 
 # Data row: Mark | Qty | Length | Profile | Name(may contain spaces) | Lot | Finish | Wt
 # Deliberately tolerant: marks may carry a revision suffix (BB18843A), lengths
-# may be decimal, and finish codes aren't assumed to start with "F".
+# may be decimal, and Finish may be BLANK (some items have no paint/finish
+# spec, e.g. a bare packer). The finish token, when present, starts with a
+# letter (F107, F28, ...) which distinguishes it from the numeric weight, so an
+# absent finish is unambiguous.
 ROW_RE = re.compile(
-    r"^\s+([A-Za-z]+\d+[A-Za-z]*)\s+(\d+)\s+([\d.]+)\s+(\S+)\s+(.+?)\s+(\d+)\s+(\S+)\s+([\d.]+)\s*$"
+    r"^\s+([A-Za-z]+\d+[A-Za-z]*)\s+(\d+)\s+([\d.]+)\s+(\S+)\s+(.+?)\s+(\d+)\s+(?:([A-Za-z]\S*)\s+)?([\d.]+)\s*$"
 )
 
 # The report's own tally, used to verify nothing was silently dropped:
@@ -76,7 +79,7 @@ def parse_report(path):
                 "length": int(round(float(m.group(3)))),
                 "profile": m.group(4),
                 "name": m.group(5).strip(),
-                "finish": m.group(7),
+                "finish": (m.group(7) or "").strip(),
                 "wt": float(m.group(8)),
             })
     return meta, rows
@@ -209,8 +212,8 @@ def build_table_data(groups):
     total_count = 0
     total_wt = 0.0
     for finish, items in groups:
-        # finish sub-header row
-        data.append([f"Finish Code:   {finish}"] + [""] * 9)
+        # finish sub-header row (items with no finish code group under "—")
+        data.append([f"Finish Code:   {finish or '—'}"] + [""] * 9)
         spans.append(("SPAN", (0, r), (9, r)))
         styles.append(("FONT", (0, r), (0, r), "Helvetica-Bold", 9.5))
         styles.append(("BACKGROUND", (0, r), (9, r), LIGHT))
