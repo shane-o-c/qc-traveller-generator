@@ -13,6 +13,7 @@ Usage:
     python qc_traveller.py <report.xsr> <output.pdf>
 """
 
+import io
 import os
 import re
 import sys
@@ -20,9 +21,10 @@ import sys
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import mm
+from reportlab.pdfgen.canvas import Canvas
 from reportlab.platypus import (BaseDocTemplate, PageTemplate, Frame, Table,
-                                TableStyle, Spacer, KeepTogether,
-                                NextPageTemplate)
+                                TableStyle, Spacer, KeepTogether, PageBreak,
+                                Flowable, NextPageTemplate)
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 LOGO_PATH = os.path.join(SCRIPT_DIR, "duggan_logo.png")
@@ -179,6 +181,12 @@ PAGE = A4
 LEFT = 12 * mm
 RIGHT = 12 * mm
 
+# Page geometry (both render passes must agree so the measured layout matches).
+TOP_FIRST = 70          # top margin on page 1 (leaves room for the banner)
+BOT = 30                # bottom margin on every page
+FIRST_H = PAGE[1] - TOP_FIRST - BOT - 30   # usable height, page 1
+REST_H = PAGE[1] - 45 - BOT                # usable height, later pages
+
 HEADERS = ["Mark", "Description", "Item", "Length", "Dim",
            "Pass", "Weld", "Paint", "Load", "Load"]
 
@@ -301,13 +309,34 @@ def build_footer(total_count, total_wt):
     ]))
     flow.append(Spacer(1, 4))
     flow.append(sign)
-    return [KeepTogether(flow)]
+    return flow
 
 
-def render(groups, meta, out_path):
+class _EndMarker(Flowable):
+    """Zero-height probe: records the page and y where it lands, i.e. where the
+    table ended on the last page. Used to pin the footer to the page bottom."""
+    page = None
+    y = None
+
+    def wrap(self, availWidth, availHeight):
+        return (0, 0)
+
+    def drawOn(self, canvas, x, y, _sW=0):
+        self.page = canvas.getPageNumber()
+        self.y = y
+
+    def draw(self):
+        pass
+
+
+def _flowables_height(flowables, avail_w):
+    tmp = Canvas(io.BytesIO())
+    return sum(f.wrapOn(tmp, avail_w, 1_000_000)[1] for f in flowables)
+
+
+def _make_table(groups):
     data, extra, spans, tcount, twt = build_table_data(groups)
     last = len(data) - 1
-
     style_cmds = [
         ("GRID", (0, 0), (-1, last), 0.5, colors.black),
         ("FONT", (0, 0), (-1, 0), "Helvetica-Bold", 9),
@@ -323,17 +352,13 @@ def render(groups, meta, out_path):
         ("LINEAFTER", (3, 0), (3, last), 1.2, colors.black),
     ]
     style_cmds += extra + spans
-
     table = Table(data, colWidths=COL_W, repeatRows=1)
     table.setStyle(TableStyle(style_cmds))
+    return table, tcount, twt
 
-    doc = BaseDocTemplate(out_path, pagesize=PAGE,
-                          leftMargin=LEFT, rightMargin=RIGHT,
-                          topMargin=70, bottomMargin=30)
-    frame_first = Frame(LEFT, 30, PAGE[0] - LEFT - RIGHT, PAGE[1] - 70 - 30 - 30,
-                        id="first")
-    frame_rest = Frame(LEFT, 30, PAGE[0] - LEFT - RIGHT, PAGE[1] - 45 - 30,
-                       id="rest")
+
+def render(groups, meta, out_path):
+    W = PAGE[0] - LEFT - RIGHT
 
     def on_first(canvas, d):
         make_meta_header(d)(canvas, d)
@@ -347,7 +372,6 @@ def render(groups, meta, out_path):
         canvas.drawString(LEFT + 260, y, "Load")
         canvas.setFont("Helvetica", 10)
         canvas.drawString(LEFT + 300, y, meta["load"])
-        # creation date line (from the report), below the contract line
         y -= 16
         canvas.setFont("Helvetica-Bold", 10)
         canvas.drawString(LEFT, y, "Date")
@@ -355,12 +379,46 @@ def render(groups, meta, out_path):
         canvas.drawString(LEFT + 70, y, meta["date"])
         canvas.restoreState()
 
-    doc.addPageTemplates([
-        PageTemplate(id="first", frames=[frame_first], onPage=on_first),
-        PageTemplate(id="rest", frames=[frame_rest]),
-    ])
-    # force template switch after first page
-    story = [NextPageTemplate("rest"), table] + build_footer(tcount, twt)
+    def _frame(fid, h):
+        # zero padding so the pin-to-bottom arithmetic below is exact
+        return Frame(LEFT, BOT, W, h, id=fid,
+                     leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0)
+
+    def templates():
+        return [
+            PageTemplate(id="first", frames=[_frame("f", FIRST_H)], onPage=on_first),
+            PageTemplate(id="rest", frames=[_frame("r", REST_H)]),
+        ]
+
+    table1, tcount, twt = _make_table(groups)
+    footer_h = _flowables_height(build_footer(tcount, twt), W)
+
+    # --- Pass 1: lay out the table alone to find where it ends on the last page ---
+    marker = _EndMarker()
+    probe = BaseDocTemplate(io.BytesIO(), pagesize=PAGE, leftMargin=LEFT,
+                            rightMargin=RIGHT, topMargin=TOP_FIRST, bottomMargin=BOT)
+    probe.addPageTemplates(templates())
+    probe.build([NextPageTemplate("rest"), table1, marker])
+    end_y = marker.y if marker.y is not None else BOT
+    free = end_y - BOT              # blank space between table end and bottom margin
+
+    # --- Pass 2: real render, footer pinned to the bottom of the last page ---
+    EPS = 2
+    table2, _, _ = _make_table(groups)
+    footer = KeepTogether(build_footer(tcount, twt))
+    story = [NextPageTemplate("rest"), table2]
+    if free >= footer_h:
+        # footer fits under the table: push it down to the page bottom
+        story.append(Spacer(1, max(0, free - footer_h - EPS)))
+    else:
+        # no room — footer goes on its own page, bottom-aligned there
+        story.append(PageBreak())
+        story.append(Spacer(1, max(0, REST_H - footer_h - EPS)))
+    story.append(footer)
+
+    doc = BaseDocTemplate(out_path, pagesize=PAGE, leftMargin=LEFT,
+                          rightMargin=RIGHT, topMargin=TOP_FIRST, bottomMargin=BOT)
+    doc.addPageTemplates(templates())
     doc.build(story)
     return tcount, twt
 
