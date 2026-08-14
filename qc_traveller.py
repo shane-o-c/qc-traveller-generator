@@ -246,7 +246,7 @@ def build_table_data(groups):
 def build_footer(total_count, total_wt):
     """Sign-off block: report totals, DRAWINGS/SHIMS/BOLTS checkboxes, trailer,
     and Loaded-by / Signature / Date fields for traceability."""
-    flow = [Spacer(1, 10)]
+    flow = [Spacer(1, 4)]
     W = PAGE[0] - LEFT - RIGHT
 
     # Report totals
@@ -256,13 +256,13 @@ def build_footer(total_count, total_wt):
     tot.setStyle(TableStyle([
         ("FONT", (0, 0), (-1, -1), "Helvetica-Bold", 11),
         ("LINEABOVE", (0, 0), (-1, 0), 1.0, colors.black),
-        ("TOPPADDING", (0, 0), (-1, -1), 6),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+        ("TOPPADDING", (0, 0), (-1, -1), 5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
     ]))
     flow.append(tot)
 
     # Manual QC tick-boxes: Bolts / Shims / Drawings, spread across the width
-    bw = 18  # checkbox size (square)
+    bw = 16  # checkbox size (square)
     third = W / 3.0
     checks = Table(
         [["", "Bolts", "", "Shims", "", "Drawings"]],
@@ -281,7 +281,7 @@ def build_footer(total_count, total_wt):
         ("TOPPADDING", (0, 0), (-1, -1), 0),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
     ]))
-    flow.append(Spacer(1, 14))
+    flow.append(Spacer(1, 8))
     flow.append(checks)
 
     # Signature / date block
@@ -289,7 +289,7 @@ def build_footer(total_count, total_wt):
         [["Loaded by (print):", "", "", ""],
          ["Signature:", "", "Date:", ""]],
         colWidths=[95, W * 0.45 - 95, 40, W * 0.55 - 40],
-        rowHeights=[30, 30],
+        rowHeights=[24, 24],
     )
     sign.setStyle(TableStyle([
         ("FONT", (0, 0), (-1, -1), "Helvetica-Bold", 10),
@@ -299,7 +299,7 @@ def build_footer(total_count, total_wt):
         ("LINEBELOW", (3, 1), (3, 1), 0.8, colors.black),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
     ]))
-    flow.append(Spacer(1, 6))
+    flow.append(Spacer(1, 4))
     flow.append(sign)
     return [KeepTogether(flow)]
 
