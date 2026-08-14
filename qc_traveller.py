@@ -261,6 +261,29 @@ def build_footer(total_count, total_wt):
     ]))
     flow.append(tot)
 
+    # Manual QC tick-boxes: Bolts / Shims / Drawings, spread across the width
+    bw = 18  # checkbox size (square)
+    third = W / 3.0
+    checks = Table(
+        [["", "Bolts", "", "Shims", "", "Drawings"]],
+        colWidths=[bw, third - bw, bw, third - bw, bw, third - bw],
+        rowHeights=[bw],
+    )
+    checks.setStyle(TableStyle([
+        ("FONT", (0, 0), (-1, -1), "Helvetica-Bold", 10),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("BOX", (0, 0), (0, 0), 0.9, colors.black),   # Bolts box
+        ("BOX", (2, 0), (2, 0), 0.9, colors.black),   # Shims box
+        ("BOX", (4, 0), (4, 0), 0.9, colors.black),   # Drawings box
+        ("LEFTPADDING", (1, 0), (1, 0), 6),
+        ("LEFTPADDING", (3, 0), (3, 0), 6),
+        ("LEFTPADDING", (5, 0), (5, 0), 6),
+        ("TOPPADDING", (0, 0), (-1, -1), 0),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+    ]))
+    flow.append(Spacer(1, 14))
+    flow.append(checks)
+
     # Signature / date block
     sign = Table(
         [["Loaded by (print):", "", "", ""],
