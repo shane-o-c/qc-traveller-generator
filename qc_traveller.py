@@ -20,11 +20,11 @@ import sys
 
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
-from reportlab.lib.units import mm
-from reportlab.pdfgen.canvas import Canvas
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (BaseDocTemplate, PageTemplate, Frame, Table,
-                                TableStyle, Spacer, KeepTogether, PageBreak,
-                                Flowable, NextPageTemplate)
+                                TableStyle, PageBreak, Flowable,
+                                NextPageTemplate)
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 LOGO_PATH = os.path.join(SCRIPT_DIR, "duggan_logo.png")
@@ -174,147 +174,208 @@ def group_by_finish(pieces):
 
 
 # ---------------------------------------------------------------------------
-# PDF rendering (ruled grid via platypus Table)
+# PDF rendering
+#
+# Geometry is taken from the approved template "QC Traveller - (blank).pdf"
+# (A4 portrait). Vertical positions in the comments are points from page top.
 # ---------------------------------------------------------------------------
 
 PAGE = A4
-LEFT = 12 * mm
-RIGHT = 12 * mm
+LEFT = RIGHT = 36
+W = PAGE[0] - LEFT - RIGHT
 
-# Page geometry (both render passes must agree so the measured layout matches).
-TOP_FIRST = 70          # top margin on page 1 (leaves room for the banner)
-BOT = 30                # bottom margin on every page
-FIRST_H = PAGE[1] - TOP_FIRST - BOT - 30   # usable height, page 1
-REST_H = PAGE[1] - 45 - BOT                # usable height, later pages
+BOT = 54                              # table/sign-off never go below this
+FIRST_H = PAGE[1] - 272 - BOT         # page 1: table starts under the title block
+REST_H = PAGE[1] - 36 - BOT           # later pages: table starts at the top margin
 
 HEADERS = ["Mark", "Description", "Item", "Length", "Dim",
            "Pass", "Weld", "Paint", "Load", "Load"]
 
-# Column widths (points). Data columns wider, sign-off columns even.
-COL_W = [46, 92, 150, 52, 34, 40, 40, 40, 40, 40]
+# Column proportions from the template, scaled to the full table width.
+_COL_REL = [44.07, 97.31, 117.51, 49.57, 31.21, 36.72, 36.72, 36.72, 36.72, 36.72]
+COL_W = [c * W / sum(_COL_REL) for c in _COL_REL]
 
-LIGHT = colors.Color(0.90, 0.92, 0.95)   # header band tint
+HEADER_H = 16.4
+FINISH_H = 17
+ROW_H = 20
+
+GREY = colors.HexColor(0xE0E0E0)      # header / finish code / totals bands
+THIN = 0.75
+THICK = 1.75
 
 
-def make_meta_header(doc):
-    """The one-off Contract / Load banner drawn on page 1."""
-    def draw(canvas, d):
-        canvas.saveState()
-        # logo top-right
-        if os.path.exists(LOGO_PATH):
-            iw, ih = 150, 41
-            canvas.drawImage(LOGO_PATH, PAGE[0] - RIGHT - iw, PAGE[1] - 20 - ih,
-                             iw, ih, mask="auto", preserveAspectRatio=True)
-        # title
-        canvas.setFont("Helvetica-Bold", 18)
-        canvas.drawString(LEFT + 90, PAGE[1] - 38, "QC TRAVELLER")
-        canvas.restoreState()
-    return draw
+def _register_fonts():
+    """Arial as in the template; Helvetica (same metrics) if it isn't there."""
+    fonts = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+    try:
+        pdfmetrics.registerFont(TTFont("Arial", os.path.join(fonts, "arial.ttf")))
+        pdfmetrics.registerFont(TTFont("Arial-Bold", os.path.join(fonts, "arialbd.ttf")))
+        return "Arial", "Arial-Bold"
+    except Exception:
+        return "Helvetica", "Helvetica-Bold"
+
+
+FONT, BOLD = _register_fonts()
+
+
+def _draw_title_block(c, meta):
+    """Page 1 only: logo, sticker outline, title and contract/load/date box."""
+    top = PAGE[1]
+    right = PAGE[0] - RIGHT
+    c.saveState()
+    if os.path.exists(LOGO_PATH):
+        c.drawImage(LOGO_PATH, LEFT, top - 132, 203.47, 56, mask="auto")
+
+    # sticker position
+    c.setStrokeGray(0.5)
+    c.setLineWidth(0.9)
+    c.setDash(4, 3)
+    c.circle(right - 66, top - 104, 66)
+    c.setDash()
+    c.setFillGray(0.45)
+    c.setFont(FONT, 8)
+    c.drawCentredString(right - 66, top - 107, "STICKER")
+
+    # title
+    c.setStrokeGray(0)
+    c.setFillGray(0)
+    c.setLineWidth(THIN)
+    c.rect(LEFT, top - 202, W, 30)
+    c.setFont(BOLD, 15)
+    c.drawCentredString(PAGE[0] / 2, top - 192, "QC TRAVELLER")
+
+    # contract / load / date
+    split = LEFT + W * 0.79
+    y = top - 202
+    for label, value in (("Contract:", meta["contract"]),
+                         ("Load No.:", meta["load"]),
+                         ("Date:", meta["date"])):
+        y -= 20
+        c.setLineWidth(THIN)
+        c.rect(LEFT, y, W, 20)
+        c.setLineWidth(THICK)
+        c.line(split, y, split, y + 20)
+        c.setFont(BOLD, 10)
+        c.drawRightString(split - 7, y + 6, label)
+        c.setFont(FONT, 10)
+        c.drawString(split + 7, y + 6, value)
+    c.restoreState()
 
 
 def build_table_data(groups):
     data = [HEADERS]
+    heights = [HEADER_H]
     styles = []      # extra TableStyle commands keyed by absolute row index
-    spans = []
-    r = 1
     total_count = 0
     total_wt = 0.0
     for finish, items in groups:
         # finish sub-header row (items with no finish code group under "—")
-        data.append([f"Finish Code:   {finish or '—'}"] + [""] * 9)
-        spans.append(("SPAN", (0, r), (9, r)))
-        styles.append(("FONT", (0, r), (0, r), "Helvetica-Bold", 9.5))
-        styles.append(("BACKGROUND", (0, r), (9, r), LIGHT))
-        r += 1
-        gcount = 0
+        r = len(data)
+        data.append([f"Finish Code:  {finish or '—'}"] + [""] * 9)
+        heights.append(FINISH_H)
+        styles += [
+            ("SPAN", (0, r), (9, r)),
+            ("FONT", (0, r), (0, r), BOLD, 10),
+            ("BACKGROUND", (0, r), (9, r), GREY),
+            ("BOTTOMPADDING", (0, r), (9, r), 1),
+            # never strand the finish code at the foot of a page
+            ("NOSPLIT", (0, r), (0, r + 1)),
+        ]
         gwt = 0.0
         for p in items:
-            data.append([
-                p["mark"], p["desc"], p["item"], f"{p['length']}mm",
-                "", "", "", "", "", "",
-            ])
-            gcount += 1
+            data.append([p["mark"], p["desc"], p["item"], f"{p['length']}mm"]
+                        + [""] * 6)
+            heights.append(ROW_H)
             gwt += p["wt"]
-            r += 1
         # group totals row
-        data.append([
-            "", f"Assembly Totals: {gcount}", "", "", "",
-            f"Weight: {gwt/1000:.3f}", "", "", "", "",
-        ])
-        spans.append(("SPAN", (5, r), (9, r)))
-        styles.append(("FONT", (1, r), (9, r), "Helvetica-Bold", 8.5))
-        styles.append(("LINEABOVE", (0, r), (9, r), 0.5, colors.black))
-        r += 1
-        total_count += gcount
+        r = len(data)
+        data.append(["", f"Assembly Totals: {len(items)}", "", "", "",
+                     f"Weight: {gwt/1000:.3f}", "", "", "", ""])
+        heights.append(ROW_H)
+        styles += [
+            ("SPAN", (5, r), (9, r)),
+            ("ALIGN", (5, r), (9, r), "LEFT"),
+            ("FONT", (0, r), (9, r), BOLD, 8.5),
+            ("NOSPLIT", (0, r - 1), (0, r)),    # nor the totals at the top of one
+        ]
+        total_count += len(items)
         total_wt += gwt
 
-    return data, styles, spans, total_count, total_wt
+    return data, heights, styles, total_count, total_wt
 
 
-def build_footer(total_count, total_wt):
-    """Sign-off block: report totals, DRAWINGS/SHIMS/BOLTS checkboxes, trailer,
-    and Loaded-by / Signature / Date fields for traceability."""
-    flow = [Spacer(1, 4)]
-    W = PAGE[0] - LEFT - RIGHT
-
-    # Report totals
-    tot = Table([[f"Report Totals:  {total_count}",
-                  f"Weight:  {total_wt/1000:.3f} t"]],
-                colWidths=[W * 0.5, W * 0.5])
-    tot.setStyle(TableStyle([
-        ("FONT", (0, 0), (-1, -1), "Helvetica-Bold", 11),
-        ("LINEABOVE", (0, 0), (-1, 0), 1.0, colors.black),
-        ("TOPPADDING", (0, 0), (-1, -1), 5),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-    ]))
-    flow.append(tot)
-
-    # Manual QC tick-boxes: Bolts / Shims / Drawings, spread across the width
-    bw = 16  # checkbox size (square)
-    third = W / 3.0
-    checks = Table(
-        [["", "Bolts", "", "Shims", "", "Drawings"]],
-        colWidths=[bw, third - bw, bw, third - bw, bw, third - bw],
-        rowHeights=[bw],
-    )
-    checks.setStyle(TableStyle([
-        ("FONT", (0, 0), (-1, -1), "Helvetica-Bold", 10),
+def _make_table(groups):
+    data, heights, extra, tcount, twt = build_table_data(groups)
+    table = Table(data, colWidths=COL_W, rowHeights=heights, repeatRows=1)
+    table.setStyle(TableStyle([
+        ("GRID", (0, 0), (-1, -1), THIN, colors.black),
+        # thicker rule after Length separates data from the sign-off grid
+        ("LINEAFTER", (3, 0), (3, -1), THICK, colors.black),
+        ("FONT", (0, 0), (-1, 0), BOLD, 9.5),
+        ("BACKGROUND", (0, 0), (-1, 0), GREY),
+        ("FONT", (0, 1), (-1, -1), FONT, 8.5),
+        ("ALIGN", (3, 0), (3, -1), "RIGHT"),
+        ("ALIGN", (4, 0), (9, -1), "CENTER"),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("BOX", (0, 0), (0, 0), 0.9, colors.black),   # Bolts box
-        ("BOX", (2, 0), (2, 0), 0.9, colors.black),   # Shims box
-        ("BOX", (4, 0), (4, 0), 0.9, colors.black),   # Drawings box
-        ("LEFTPADDING", (1, 0), (1, 0), 6),
-        ("LEFTPADDING", (3, 0), (3, 0), 6),
-        ("LEFTPADDING", (5, 0), (5, 0), 6),
         ("TOPPADDING", (0, 0), (-1, -1), 0),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-    ]))
-    flow.append(Spacer(1, 8))
-    flow.append(checks)
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+        ("BOTTOMPADDING", (0, 0), (-1, 0), 1),
+        ("LEFTPADDING", (0, 0), (-1, -1), 4),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+    ] + extra))
+    return table, tcount, twt
 
-    # Signature / date block
-    sign = Table(
-        [["Loaded by (print):", "", "", ""],
-         ["Signature:", "", "Date:", ""]],
-        colWidths=[95, W * 0.45 - 95, 40, W * 0.55 - 40],
-        rowHeights=[24, 24],
-    )
-    sign.setStyle(TableStyle([
-        ("FONT", (0, 0), (-1, -1), "Helvetica-Bold", 10),
-        ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
-        ("LINEBELOW", (1, 0), (1, 0), 0.8, colors.black),
-        ("LINEBELOW", (1, 1), (1, 1), 0.8, colors.black),
-        ("LINEBELOW", (3, 1), (3, 1), 0.8, colors.black),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
-    ]))
-    flow.append(Spacer(1, 4))
-    flow.append(sign)
-    return flow
+
+class _Footer(Flowable):
+    """Totals band, Bolts/Shims/Drawings tick-boxes and loader's sign-off.
+
+    Takes up `space` points and draws itself at the bottom of them, which is
+    what pins it to the foot of the last page.
+    """
+    HEIGHT = 122.2       # including the 10pt gap above the totals band
+
+    def __init__(self, total_count, total_wt, space):
+        super().__init__()
+        self.total_count = total_count
+        self.total_wt = total_wt
+        self.space = space
+
+    def wrap(self, availWidth, availHeight):
+        return W, self.space
+
+    def draw(self):
+        c = self.canv
+        c.setLineWidth(THIN)
+
+        # totals band
+        c.setFillColor(GREY)
+        c.rect(0, 89, W, 23.2, stroke=1, fill=1)
+        c.setFillGray(0)
+        for x, label, value in (
+                (6, "Report Totals:", str(self.total_count)),
+                (W / 2 + 6, "Weight:", f"{self.total_wt/1000:.3f} t")):
+            c.setFont(BOLD, 11)
+            c.drawString(x, 96.6, label)
+            c.drawString(x + c.stringWidth(label, BOLD, 11) + 6, 96.6, value)
+
+        # tick-boxes
+        c.setFont(BOLD, 10)
+        for i, label in enumerate(("Bolts", "Shims", "Drawings")):
+            x = 6 + i * W / 3
+            c.rect(x, 68, 13, 13)
+            c.drawString(x + 19, 71, label)
+
+        # sign-off
+        c.drawString(6, 35, "Loaded by (print):")
+        c.line(95, 30, W * 0.45, 30)
+        c.drawString(6, 5, "Signature:")
+        c.line(95, 0, W * 0.45, 0)
+        c.drawString(W * 0.45 + 6, 5, "Date:")
+        c.line(W * 0.45 + 40, 0, W, 0)
 
 
 class _EndMarker(Flowable):
-    """Zero-height probe: records the page and y where it lands, i.e. where the
-    table ended on the last page. Used to pin the footer to the page bottom."""
+    """Zero-height probe: records the page and y where the table ended."""
     page = None
     y = None
 
@@ -325,101 +386,55 @@ class _EndMarker(Flowable):
         self.page = canvas.getPageNumber()
         self.y = y
 
-    def draw(self):
-        pass
 
+def _build(out, meta, story, page_total):
+    def page_no(c):
+        c.saveState()
+        c.setFont(FONT, 8)
+        c.drawRightString(PAGE[0] - RIGHT, 18,
+                          f"Page {c.getPageNumber()} of {page_total}")
+        c.restoreState()
 
-def _flowables_height(flowables, avail_w):
-    tmp = Canvas(io.BytesIO())
-    return sum(f.wrapOn(tmp, avail_w, 1_000_000)[1] for f in flowables)
+    def on_first(c, _doc):
+        _draw_title_block(c, meta)
+        page_no(c)
 
+    def on_rest(c, _doc):
+        page_no(c)
 
-def _make_table(groups):
-    data, extra, spans, tcount, twt = build_table_data(groups)
-    last = len(data) - 1
-    style_cmds = [
-        ("GRID", (0, 0), (-1, last), 0.5, colors.black),
-        ("FONT", (0, 0), (-1, 0), "Helvetica-Bold", 9),
-        ("BACKGROUND", (0, 0), (-1, 0), LIGHT),
-        ("FONT", (0, 1), (-1, last), "Helvetica", 8.5),
-        ("ALIGN", (3, 0), (3, last), "RIGHT"),   # Length right-aligned
-        ("ALIGN", (5, 0), (9, 0), "CENTER"),     # sign-off headers
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("TOPPADDING", (0, 0), (-1, -1), 3),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
-        ("LEFTPADDING", (0, 0), (-1, -1), 4),
-        # thicker rule after Length to separate data from sign-off grid
-        ("LINEAFTER", (3, 0), (3, last), 1.2, colors.black),
-    ]
-    style_cmds += extra + spans
-    table = Table(data, colWidths=COL_W, repeatRows=1)
-    table.setStyle(TableStyle(style_cmds))
-    return table, tcount, twt
+    def frame(fid, h):
+        # zero padding so the measured free space is exact
+        return Frame(LEFT, BOT, W, h, id=fid, leftPadding=0, rightPadding=0,
+                     topPadding=0, bottomPadding=0)
+
+    doc = BaseDocTemplate(
+        out, pagesize=PAGE, title="QC Traveller",
+        subject=f"{meta['contract']} Load {meta['load']}", author="Duggan Steel")
+    doc.addPageTemplates([
+        PageTemplate(id="first", frames=[frame("f", FIRST_H)], onPage=on_first),
+        PageTemplate(id="rest", frames=[frame("r", REST_H)], onPage=on_rest),
+    ])
+    doc.build([NextPageTemplate("rest")] + story)
 
 
 def render(groups, meta, out_path):
-    W = PAGE[0] - LEFT - RIGHT
-
-    def on_first(canvas, d):
-        make_meta_header(d)(canvas, d)
-        canvas.saveState()
-        y = PAGE[1] - 56
-        canvas.setFont("Helvetica-Bold", 10)
-        canvas.drawString(LEFT, y, "Contract")
-        canvas.setFont("Helvetica", 10)
-        canvas.drawString(LEFT + 70, y, meta["contract"])
-        canvas.setFont("Helvetica-Bold", 10)
-        canvas.drawString(LEFT + 260, y, "Load")
-        canvas.setFont("Helvetica", 10)
-        canvas.drawString(LEFT + 300, y, meta["load"])
-        y -= 16
-        canvas.setFont("Helvetica-Bold", 10)
-        canvas.drawString(LEFT, y, "Date")
-        canvas.setFont("Helvetica", 10)
-        canvas.drawString(LEFT + 70, y, meta["date"])
-        canvas.restoreState()
-
-    def _frame(fid, h):
-        # zero padding so the pin-to-bottom arithmetic below is exact
-        return Frame(LEFT, BOT, W, h, id=fid,
-                     leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0)
-
-    def templates():
-        return [
-            PageTemplate(id="first", frames=[_frame("f", FIRST_H)], onPage=on_first),
-            PageTemplate(id="rest", frames=[_frame("r", REST_H)]),
-        ]
-
-    table1, tcount, twt = _make_table(groups)
-    footer_h = _flowables_height(build_footer(tcount, twt), W)
-
-    # --- Pass 1: lay out the table alone to find where it ends on the last page ---
+    # Pass 1: table alone, to find which page it ends on and the space left.
+    table, tcount, twt = _make_table(groups)
     marker = _EndMarker()
-    probe = BaseDocTemplate(io.BytesIO(), pagesize=PAGE, leftMargin=LEFT,
-                            rightMargin=RIGHT, topMargin=TOP_FIRST, bottomMargin=BOT)
-    probe.addPageTemplates(templates())
-    probe.build([NextPageTemplate("rest"), table1, marker])
-    end_y = marker.y if marker.y is not None else BOT
-    free = end_y - BOT              # blank space between table end and bottom margin
+    _build(io.BytesIO(), meta, [table, marker], 0)
+    free = marker.y - BOT
+    pages = marker.page
 
-    # --- Pass 2: real render, footer pinned to the bottom of the last page ---
-    EPS = 2
-    table2, _, _ = _make_table(groups)
-    footer = KeepTogether(build_footer(tcount, twt))
-    story = [NextPageTemplate("rest"), table2]
-    if free >= footer_h:
-        # footer fits under the table: push it down to the page bottom
-        story.append(Spacer(1, max(0, free - footer_h - EPS)))
-    else:
-        # no room — footer goes on its own page, bottom-aligned there
+    # Pass 2: footer pinned to the foot of the last page. It only gets a page
+    # of its own when the table genuinely leaves no room for it.
+    table, _, _ = _make_table(groups)
+    story = [table]
+    if free < _Footer.HEIGHT:
         story.append(PageBreak())
-        story.append(Spacer(1, max(0, REST_H - footer_h - EPS)))
-    story.append(footer)
-
-    doc = BaseDocTemplate(out_path, pagesize=PAGE, leftMargin=LEFT,
-                          rightMargin=RIGHT, topMargin=TOP_FIRST, bottomMargin=BOT)
-    doc.addPageTemplates(templates())
-    doc.build(story)
+        pages += 1
+        free = REST_H
+    story.append(_Footer(tcount, twt, free - 0.01))   # 0.01: float rounding
+    _build(out_path, meta, story, pages)
     return tcount, twt
 
 
