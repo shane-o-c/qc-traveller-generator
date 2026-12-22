@@ -197,7 +197,7 @@ COL_W = [c * W / sum(_COL_REL) for c in _COL_REL]
 
 HEADER_H = 16.4
 FINISH_H = 17
-ROW_H = 20
+ROW_H = 17        # template has 20; reduced to keep travellers shorter
 
 GREY = colors.HexColor(0xE0E0E0)      # header / finish code / totals bands
 THIN = 0.75
@@ -389,8 +389,11 @@ class _EndMarker(Flowable):
 
 def _build(out, meta, story, page_total):
     def page_no(c):
+        # contract and load on every page, so a loose sheet can be traced
         c.saveState()
         c.setFont(FONT, 8)
+        c.drawString(LEFT, 18,
+                     f"Contract: {meta['contract']}    Load No.: {meta['load']}")
         c.drawRightString(PAGE[0] - RIGHT, 18,
                           f"Page {c.getPageNumber()} of {page_total}")
         c.restoreState()
